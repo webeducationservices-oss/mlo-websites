@@ -8,15 +8,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggle = document.querySelector('.mobile-toggle');
   const nav    = document.querySelector('.nav-links');
   if (toggle && nav) {
-    toggle.addEventListener('click', () => {
-      toggle.classList.toggle('active');
-      nav.classList.toggle('open');
+    const setNav = open => {
+      toggle.classList.toggle('active', open);
+      nav.classList.toggle('open', open);
+      toggle.setAttribute('aria-expanded', String(open));
+    };
+    toggle.addEventListener('click', () => setNav(!nav.classList.contains('open')));
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && nav.classList.contains('open')) { setNav(false); toggle.focus(); }
     });
     nav.querySelectorAll('a').forEach(link => {
-      link.addEventListener('click', () => {
-        toggle.classList.remove('active');
-        nav.classList.remove('open');
-      });
+      link.addEventListener('click', () => setNav(false));
     });
   }
 
@@ -26,8 +28,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const item = btn.parentElement;
       const isOpen = item.classList.contains('active');
       // close all
-      document.querySelectorAll('.faq-item').forEach(i => i.classList.remove('active'));
-      if (!isOpen) item.classList.add('active');
+      document.querySelectorAll('.faq-item').forEach(i => {
+        i.classList.remove('active');
+        i.querySelector('.faq-question').setAttribute('aria-expanded', 'false');
+      });
+      if (!isOpen) { item.classList.add('active'); btn.setAttribute('aria-expanded', 'true'); }
     });
   });
 
@@ -61,28 +66,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const currentStep = parseInt(currentPanel.dataset.step);
 
       if (stepNum > currentStep) {
-        const requiredFields = currentPanel.querySelectorAll('input[required], select[required], textarea[required]');
-        let valid = true;
-        requiredFields.forEach(field => {
-          if (!field.value.trim()) {
-            field.classList.add('field-error');
-            valid = false;
-            // Remove error state on focus
-            field.addEventListener('focus', function handler() {
-              field.classList.remove('field-error');
-              field.removeEventListener('focus', handler);
-            });
-          }
-        });
-        if (!valid) {
-          // Scroll to first invalid field
-          const firstError = currentPanel.querySelector('.field-error');
-          if (firstError) {
-            firstError.focus();
-            firstError.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
-          return;
-        }
+        if (!window.mloValidate(currentPanel)) return;
       }
 
       // Hide all panels, show target
@@ -148,15 +132,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   /* ---------- Scroll Animation ---------- */
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('visible');
-      }
+  // Content is visible by default; only blocks below the fold get the entrance effect
+  if ('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) { entry.target.classList.remove('will-animate'); observer.unobserve(entry.target); }
+      });
+    }, { threshold: 0.1 });
+    document.querySelectorAll('.animate-in').forEach(el => {
+      if (el.getBoundingClientRect().top > innerHeight) { el.classList.add('will-animate'); observer.observe(el); }
     });
-  }, { threshold: 0.1 });
-
-  document.querySelectorAll('.animate-in').forEach(el => observer.observe(el));
+  }
 
   /* ---------- File Upload Label ---------- */
   document.querySelectorAll('.file-upload input[type="file"]').forEach(input => {
@@ -166,53 +152,226 @@ document.addEventListener('DOMContentLoaded', () => {
         label.textContent = input.files[0].name;
       }
     });
+    const zone = input.closest('.file-upload');
+    ['dragover', 'drop'].forEach(ev => zone.addEventListener(ev, e => e.preventDefault()));
+    zone.addEventListener('drop', e => {
+      const file = e.dataTransfer.files[0];
+      if (!file || !file.type.startsWith('image/')) return;
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change'));
+    });
   });
 
+  /* ---------- Traffic source (first touch) ----------
+     Runs on every page so the landing URL's ad parameters are kept until a form is sent. */
+  function getSourceAttribution() {
+    const KEY = 'wes_first_touch_source', RAW = 'wes_first_touch_raw';
+    const AD = /[?&](gclid|gbraid|wbraid|msclkid|fbclid|utm_source)=/i;
+    const host = u => { try { return u ? new URL(u, location.href).hostname : ''; } catch (e) { return ''; } };
+    const stored = k => { try { return JSON.parse(sessionStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+    let url = location.href, ref = document.referrer || '';
+    if (!AD.test(url)) {
+      const raw = stored(RAW);
+      if (raw && raw.url && AD.test(raw.url)) { url = raw.url; ref = raw.ref || ''; }
+      else {
+        const cached = stored(KEY);
+        if (cached) return cached;
+        if (raw && raw.url) { url = raw.url; ref = raw.ref || ''; }
+      }
+    }
+    const p = new URL(url, location.href).searchParams;
+    const us = (p.get('utm_source') || '').toLowerCase(), um = (p.get('utm_medium') || '').toLowerCase();
+    const uc = p.get('utm_campaign') || '', ut = p.get('utm_term') || '';
+    const gclid = p.get('gclid') || p.get('gbraid') || p.get('wbraid'), fbclid = p.get('fbclid'), msclkid = p.get('msclkid');
+    const rh = host(ref), off = rh && rh !== location.hostname, bare = rh.replace(/^www\./, '');
+    let src = 'DIRECT_TRAFFIC', d1 = '', d2 = '';
+    if (gclid) { src = 'PAID_SEARCH'; d1 = 'google'; d2 = ut || uc || gclid; }
+    else if (msclkid) { src = 'PAID_SEARCH'; d1 = 'bing'; d2 = ut || uc || msclkid; }
+    else if (us) {
+      d1 = us; d2 = uc;
+      if (um === 'email' || us === 'hs_email') src = 'EMAIL_MARKETING';
+      else if (/^(cpc|ppc|paid)/.test(um)) { src = /google|bing|yahoo/.test(us) ? 'PAID_SEARCH' : 'PAID_SOCIAL'; d2 = ut || uc; }
+      else if (/^social/.test(um)) src = 'SOCIAL_MEDIA';
+      else if (um === 'referral') src = 'REFERRALS';
+      else src = 'OTHER_CAMPAIGNS';
+    }
+    else if (fbclid) { src = 'SOCIAL_MEDIA'; d1 = 'facebook'; d2 = fbclid; }
+    else if (off) {
+      if (/^(google|bing|duckduckgo|yahoo|ecosia)\.[a-z.]+$/i.test(bare)) { src = 'ORGANIC_SEARCH'; d1 = bare.split('.')[0]; }
+      else if (/^(l\.|lm\.|m\.)?(facebook|instagram|twitter|x|linkedin|tiktok|pinterest|reddit|youtube|t)\.(com|co)$/i.test(bare)) { src = 'SOCIAL_MEDIA'; d1 = bare; }
+      else { src = 'REFERRALS'; d1 = rh; }
+    }
+    const result = { analytics_source: src, analytics_source_data_1: d1, analytics_source_data_2: d2, first_referrer: ref, first_url: url };
+    try { sessionStorage.setItem(KEY, JSON.stringify(result)); } catch (e) {}
+    return result;
+  }
+  try { getSourceAttribution(); } catch (e) {}
+
   /* ---------- Form Submission ---------- */
+  const RECAPTCHA_KEY = '6Lck8aQsAAAAALMA-T6nwfkSf7bv4K-mOhkszeKh';
+  const FORM_HELP = 'Please try again, or call or text 727.222.6984 and we will take it from there.';
+
+  // reCAPTCHA loads when someone starts using a form, not on every page view
+  let recaptchaReady = null;
+  function loadRecaptcha() {
+    if (recaptchaReady) return recaptchaReady;
+    recaptchaReady = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://www.google.com/recaptcha/api.js?render=' + RECAPTCHA_KEY;
+      s.async = true;
+      s.onload = () => window.grecaptcha.ready(resolve);
+      s.onerror = () => { recaptchaReady = null; reject(new Error('reCAPTCHA did not load')); };
+      document.head.appendChild(s);
+    });
+    return recaptchaReady;
+  }
+  function recaptchaToken() {
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('reCAPTCHA timed out')), 10000));
+    return Promise.race([loadRecaptcha().then(() => window.grecaptcha.execute(RECAPTCHA_KEY, { action: 'form_submit' })), timeout]);
+  }
+
+  // Shrinks an uploaded logo in the browser so it fits in the request. Returns '' if it cannot be read.
+  function imageToDataUrl(file) {
+    return new Promise(resolve => {
+      const url = URL.createObjectURL(file), img = new Image();
+      const done = v => { URL.revokeObjectURL(url); resolve(v); };
+      img.onerror = () => done('');
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || 800, h = img.naturalHeight || 800;
+          const draw = (max, type, q) => {
+            const k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+            const x = c.getContext('2d');
+            if (type === 'image/jpeg') { x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); }
+            x.drawImage(img, 0, 0, c.width, c.height);
+            return c.toDataURL(type, q);
+          };
+          let out = draw(1600, 'image/png');
+          if (out.length > 2500000) out = draw(1600, 'image/jpeg', .85);
+          done(out.length > 3000000 ? '' : out);
+        } catch (e) { done(''); }
+      };
+      img.src = url;
+    });
+  }
+
+  function fieldOk(field) {
+    const v = field.value.trim();
+    if (field.required && !v) return false;
+    if (field.type === 'email' && v && !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(v)) return false;
+    return true;
+  }
+  // Marks the fields that still need an answer and moves to the first one
+  function validate(scope) {
+    let first = null;
+    scope.querySelectorAll('input, select, textarea').forEach(field => {
+      if (field.type === 'hidden' || field.type === 'file' || field.name === '_honey') return;
+      const ok = fieldOk(field);
+      field.classList.toggle('field-error', !ok);
+      if (ok) field.removeAttribute('aria-invalid');
+      else {
+        field.setAttribute('aria-invalid', 'true');
+        field.addEventListener('input', () => { field.classList.remove('field-error'); field.removeAttribute('aria-invalid'); }, { once: true });
+        first = first || field;
+      }
+    });
+    if (first) { first.focus({ preventScroll: true }); first.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    return !first;
+  }
+  window.mloValidate = validate;
+
+  // Collects the answers the visitor can see. Custom Build fields are named d_*; the lead
+  // inbox needs plain email, phone and name, so the prefix comes off here.
+  async function collect(form) {
+    const data = {};
+    const panel = form.querySelector('.form-panel.active');
+    let logo = null;
+    form.querySelectorAll('input, select, textarea').forEach(el => {
+      if (!el.name) return;
+      const own = el.closest('.form-panel');
+      if (own && own !== panel) return;
+      if ((el.type === 'radio' || el.type === 'checkbox') && !el.checked) return;
+      const name = el.name.replace(/^d_/, '').replace(/\[\]$/, '');
+      if (el.type === 'file') { if (el.files && el.files[0]) logo = el.files[0]; return; }
+      const v = el.value.trim();
+      if (!v && el.type !== 'hidden' && el.name !== '_honey') return;
+      data[name] = data[name] && el.type === 'checkbox' ? data[name] + ', ' + v : v;
+    });
+    if (panel) data.build_type = panel.id === 'detailed-form' ? 'Custom Build' : 'Quick Start';
+    if (logo) {
+      data.logo_file = logo.name;
+      const url = await imageToDataUrl(logo);
+      if (url) data.photo_data_url = url;
+      else data.logo_note = 'The logo could not be attached. Ask the client to email it.';
+    }
+    return data;
+  }
+
   document.querySelectorAll('form[data-ajax]').forEach(form => {
+    ['focusin', 'pointerdown'].forEach(ev => form.addEventListener(ev, () => loadRecaptcha().catch(() => {}), { once: true }));
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (form.dataset.sending) return;
 
-      // Honeypot check — if filled, a bot submitted the form
-      if (form.querySelector('[name="_honey"]')?.value) return;
+      // Pressing Enter part way through the steps moves on instead of sending a half-filled form
+      const step = form.querySelector('.form-panel.active .wizard-panel.active');
+      const next = step && step.querySelector('.wizard-next');
+      if (next) { next.click(); return; }
 
-      const btn = form.querySelector('[type="submit"]');
-      const originalText = btn.textContent;
+      const scope = step || form;
+      const status = scope.querySelector('.form-status');
+      const say = msg => { if (status) { status.textContent = msg; status.hidden = !msg; } };
+      say('');
+      if (!validate(scope)) { say('Please fill in the highlighted fields.'); return; }
+
+      const btn = scope.querySelector('[type="submit"]');
+      const label = btn.innerHTML;
+      form.dataset.sending = '1';
       btn.disabled = true;
       btn.textContent = 'Sending...';
 
+      let accepted = false;
       try {
-        // Get reCAPTCHA v3 token (invisible, no user interaction)
-        if (typeof grecaptcha !== 'undefined') {
-          try {
-            const token = await grecaptcha.execute('6Lck8aQsAAAAALMA-T6nwfkSf7bv4K-mOhkszeKh', { action: 'form_submit' });
-            const tokenField = form.querySelector('[name="recaptcha_token"]');
-            if (tokenField) tokenField.value = token;
-          } catch (recapErr) {
-            // reCAPTCHA not configured yet — continue without it
-          }
-        }
-
-        const formData = new FormData(form);
-        const data = Object.fromEntries(formData.entries());
-
-        await fetch('https://myaieditor.com/api/form-notify', {
+        const data = await collect(form);
+        Object.assign(data, getSourceAttribution());
+        // No token still posts: the attempt is then on record instead of vanishing
+        try { data.recaptcha_token = await recaptchaToken(); } catch (err) { console.warn(err.message); }
+        const res = await fetch(form.action, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(data)
         });
+        const body = await res.json().catch(() => ({}));
+        accepted = res.ok && body.success === true && body.accepted === true;
+        if (!accepted) console.warn('Form not accepted:', res.status, body.reason || body.error || '');
       } catch (err) {
-        // Still show success — the visitor shouldn't see an error
         console.error('Form submit error:', err);
       }
 
-      // Show thank you
+      delete form.dataset.sending;
+      btn.disabled = false;
+      btn.innerHTML = label;
+
+      if (!accepted) { say('Your message did not go through. ' + FORM_HELP); return; }
+
+      // Only a lead we actually received counts as a conversion
+      const type = form.querySelector('[name="form_type"]').value;
+      window.dataLayer = window.dataLayer || [];
+      window.dataLayer.push({ event: 'form_submission', form_type: type });
+      if (typeof window.gtag === 'function') window.gtag('event', 'generate_lead', { form_type: type });
+
       const fields = form.querySelector('.form-fields');
       const success = form.querySelector('.form-success');
       if (fields) fields.style.display = 'none';
       if (success) {
         success.classList.add('show');
-        success.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        success.setAttribute('tabindex', '-1');
+        success.focus({ preventScroll: true });
+        success.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     });
   });

@@ -1,11 +1,8 @@
-# MLO Websites Powered by AI — robots.txt
+# MLO Websites Powered by AI
 # https://mlositeai.com
+# LLM guide: https://mlositeai.com/llms.txt
 
 User-agent: *
 Allow: /
 
-# Sitemap
 Sitemap: https://mlositeai.com/sitemap.xml
-
-# Crawl-delay (be polite)
-Crawl-delay: 1
